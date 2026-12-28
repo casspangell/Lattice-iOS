@@ -12,6 +12,10 @@ enum LatticeTheme {
     static let error = Color(hex: 0xF29CAB)
 
     static let cornerRadius: CGFloat = 12
+
+    /// Dashboard cards share the input surface color but use a softer, larger radius.
+    static let cardBackground = inputBackground
+    static let cardCornerRadius: CGFloat = 20
 }
 
 extension Color {
