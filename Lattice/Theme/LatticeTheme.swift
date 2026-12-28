@@ -10,6 +10,8 @@ enum LatticeTheme {
     static let primaryText = Color(hex: 0xF5F3FA)
     static let secondaryText = Color(hex: 0xA7A3B4)
     static let error = Color(hex: 0xF29CAB)
+    /// Highlights new (unread) messages from the coach.
+    static let newMessage = Color(hex: 0xF7B97A)
 
     static let cornerRadius: CGFloat = 12
 

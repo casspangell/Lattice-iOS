@@ -3,7 +3,7 @@ import FirebaseFirestore
 
 /// A conversation between the client and their coach, from
 /// `users/{ownerUid}/conversations/{conversationId}`.
-struct ConversationSummary: Identifiable, Equatable, Sendable {
+nonisolated struct ConversationSummary: Identifiable, Equatable, Sendable {
     let id: String
     let lastMessage: String?
     let lastMessageAt: Date?
@@ -31,22 +31,28 @@ struct ConversationSummary: Identifiable, Equatable, Sendable {
 
 /// A message visible to the client, from
 /// `users/{ownerUid}/conversations/{conversationId}/messages/{messageId}`.
-struct ClientMessage: Identifiable, Equatable, Sendable {
+nonisolated struct ClientMessage: Identifiable, Equatable, Sendable {
     enum Sender: String, Sendable {
         /// The coach who owns the workspace.
         case owner
         case client
     }
 
-    /// Statuses the security rules allow a client to read.
+    /// Statuses the security rules allow a client to read. Drafts and scheduled messages are
+    /// never shown.
     static let clientVisibleStatuses = ["sent", "delivered", "read", "failed"]
+    /// Coach messages in these states haven't been read by the client yet.
+    static let unreadStatuses: Set<String> = ["sent", "delivered"]
 
     let id: String
     let conversationId: String
     let sender: Sender
+    /// The sender's Firebase Auth UID.
+    let senderId: String?
     let subject: String?
     let body: String
     let status: String
+    /// When the message was sent, falling back to when it was created.
     let date: Date?
 
     init?(id: String, conversationId: String, data: [String: Any]) {
@@ -55,6 +61,7 @@ struct ClientMessage: Identifiable, Equatable, Sendable {
         self.id = id
         self.conversationId = conversationId
         sender = data["senderType"] as? String == "client" ? .client : .owner
+        senderId = data["senderId"] as? String
         let subject = (data["subject"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.subject = subject?.isEmpty == false ? subject : nil
         self.body = body
@@ -67,9 +74,17 @@ struct ClientMessage: Identifiable, Equatable, Sendable {
         self.id = id
         self.conversationId = conversationId
         self.sender = sender
+        senderId = nil
         self.subject = subject
         self.body = body
         self.status = status
         self.date = date
+    }
+}
+
+extension ClientMessage {
+    /// A message from the coach the client hasn't read yet.
+    var isUnreadFromCoach: Bool {
+        sender == .owner && Self.unreadStatuses.contains(status)
     }
 }

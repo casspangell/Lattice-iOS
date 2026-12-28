@@ -31,69 +31,192 @@ enum ProductServiceError: LocalizedError, Equatable {
     }
 }
 
-/// Reads the signed-in client's assigned products from `users/{uid}/products`.
+/// Reads the signed-in client's assigned products.
 ///
-/// The path is always built from the UID of the current Firebase Auth session, never from a
-/// caller-supplied value, so the app can't be pointed at another user's products. Firestore's
-/// rules enforce the same thing server-side (`match /users/{uid}/products/{productId}` only allows
-/// reads when `request.auth.uid == uid`).
-struct ProductService: Sendable {
-    private static let logger = Logger(subsystem: "Lattice", category: "Products")
+/// The web portal stores a client's products as assignment documents in the coach's workspace:
+/// `users/{ownerUid}/assignments`, one per assigned product, each tagged with the client's
+/// `clientId` (see the web app's `createAssignment` and the client detail page). This queries that
+/// collection filtered to `clientId == profile.clientId`.
+///
+/// `ownerUid` and `clientId` come from the signed-in client's profile, which is resolved from
+/// `clientLinks/{authUid}`, and the profile's UID must match the live Firebase Auth session.
+/// Firestore's rules must also allow the read; see `ProductServiceError.permissionDenied`.
+nonisolated struct ProductService: Sendable {
+    /// Filter the Xcode console (or Console.app) by category "Products" to follow loading.
+    static let logger = Logger(subsystem: "Lattice", category: "Products")
+    private var logger: Logger { Self.logger }
 
-    /// The signed-in user's products collection. Throws if `expectedUid` isn't the current user,
-    /// e.g. because the session changed while the screen was open.
-    private func collection(expectedUid: String) throws(ProductServiceError) -> CollectionReference {
-        guard let uid = Auth.auth().currentUser?.uid, uid == expectedUid else { throw .notSignedIn }
-        return Firestore.firestore().collection("users").document(uid).collection("products")
+    /// The client's assignments in their coach's workspace. Throws if the profile doesn't belong
+    /// to the current Firebase user (e.g. the session changed while the screen was open), or
+    /// isn't linked to a coach's client record.
+    private func query(for profile: ClientProfile) throws(ProductServiceError) -> Query {
+        guard let uid = Auth.auth().currentUser?.uid else {
+            logger.error("No Firebase Auth user; can't read products (profile uid=\(profile.uid, privacy: .private))")
+            throw .notSignedIn
+        }
+        guard uid == profile.uid else {
+            logger.error("Auth uid=\(uid, privacy: .private) doesn't match profile uid=\(profile.uid, privacy: .private); refusing to read")
+            throw .notSignedIn
+        }
+        guard !profile.ownerUid.isEmpty, !profile.clientId.isEmpty else {
+            logger.error("Profile has no coach (ownerUid) or clientId; can't locate assignments")
+            throw .permissionDenied
+        }
+
+        let collection = Firestore.firestore()
+            .collection("users").document(profile.ownerUid)
+            .collection("assignments")
+        logger.debug("""
+            Products query: \(collection.path, privacy: .private) where clientId == \(profile.clientId, privacy: .private)
+            """)
+        // The `clientId` filter is required: it limits results to this client, and Firestore
+        // rules can only allow a client query that is constrained to their own records.
+        return collection.whereField("clientId", isEqualTo: profile.clientId)
     }
 
     /// Live updates of the client's products, as delivered by a Firestore snapshot listener.
     ///
     /// The stream finishes with an error if the listener fails; cancelling the consuming task
     /// removes the listener.
-    func products(for uid: String) -> AsyncThrowingStream<[Product], Error> {
+    func products(for profile: ClientProfile) -> AsyncThrowingStream<[Product], Error> {
         AsyncThrowingStream { continuation in
-            let reference: CollectionReference
+            let reference: Query
             do {
-                reference = try collection(expectedUid: uid)
+                reference = try query(for: profile)
             } catch {
                 continuation.finish(throwing: error)
                 return
             }
 
+            logger.info("Listener starting")
             let registration = reference.addSnapshotListener { snapshot, error in
                 if let error {
-                    Self.logger.error("Products listener failed: \(String(describing: error), privacy: .public)")
+                    Self.logError("Listener failed", error)
                     continuation.finish(throwing: ProductServiceError(error))
                     return
                 }
-                guard let snapshot else { return }
+                guard let snapshot else {
+                    Self.logger.warning("Listener fired with neither a snapshot nor an error")
+                    return
+                }
+
+                Self.logSnapshot("Listener", snapshot)
 
                 // An empty result served only from the local cache (e.g. first launch while
                 // offline) isn't trustworthy; wait for the server rather than flashing the empty
                 // state.
-                if snapshot.isEmpty && snapshot.metadata.isFromCache { return }
+                if snapshot.isEmpty && snapshot.metadata.isFromCache {
+                    Self.logger.debug("Ignoring empty cache-only snapshot; waiting for the server")
+                    return
+                }
 
                 continuation.yield(Self.map(snapshot.documents))
             }
 
-            continuation.onTermination = { _ in registration.remove() }
+            continuation.onTermination = { reason in
+                Self.logger.info("Listener stopped (\(String(describing: reason), privacy: .public))")
+                registration.remove()
+            }
         }
     }
 
     /// One-off read straight from the server, used by pull-to-refresh.
-    func fetchProducts(for uid: String) async throws(ProductServiceError) -> [Product] {
-        let reference = try collection(expectedUid: uid)
+    func fetchProducts(for profile: ClientProfile) async throws(ProductServiceError) -> [Product] {
+        let reference = try query(for: profile)
+        let started = ContinuousClock.now
         do {
             let snapshot = try await reference.getDocuments(source: .server)
+            logger.info("Server fetch finished in \(started.duration(to: .now), privacy: .public)")
+            Self.logSnapshot("Fetch", snapshot)
             return Self.map(snapshot.documents)
         } catch {
-            Self.logger.error("Products fetch failed: \(String(describing: error), privacy: .public)")
+            Self.logError("Server fetch failed", error)
             throw ProductServiceError(error)
         }
     }
 
     private static func map(_ documents: [QueryDocumentSnapshot]) -> [Product] {
-        documents.compactMap { Product(id: $0.documentID, data: $0.data()) }
+        let products = documents.compactMap { document -> Product? in
+            let data = document.data()
+            logDocument(document.documentID, data)
+            guard let product = Product(id: document.documentID, data: data) else {
+                logger.warning("Skipped doc \(document.documentID, privacy: .public): no name in name/productName/productSnapshot.name")
+                return nil
+            }
+            return product
+        }
+        logger.info("Mapped \(products.count, privacy: .public) of \(documents.count, privacy: .public) document(s)")
+        return products
+    }
+
+    // MARK: - Debug logging
+
+    private static func logSnapshot(_ source: StaticString, _ snapshot: QuerySnapshot) {
+        let changes = snapshot.documentChanges
+        let added = changes.count { $0.type == .added }
+        let modified = changes.count { $0.type == .modified }
+        let removed = changes.count { $0.type == .removed }
+        logger.info("""
+            \(source, privacy: .public) snapshot: \(snapshot.count, privacy: .public) doc(s), \
+            fromCache=\(snapshot.metadata.isFromCache, privacy: .public), \
+            pendingWrites=\(snapshot.metadata.hasPendingWrites, privacy: .public), \
+            changes +\(added, privacy: .public) ~\(modified, privacy: .public) -\(removed, privacy: .public)
+            """)
+    }
+
+    /// Describes one document's shape: its keys and value types (public) and the fields that
+    /// decide what's shown (private, visible in Xcode while the debugger is attached).
+    private static func logDocument(_ id: String, _ data: [String: Any]) {
+        let shape: String
+        if data["productSnapshot"] != nil || data["clientId"] != nil {
+            shape = "assignment"
+        } else if data["defaultDosage"] != nil || data["selectedFields"] != nil {
+            shape = "catalog"
+        } else {
+            shape = "unknown"
+        }
+
+        let keys = data.keys.sorted().map { "\($0):\(typeName(data[$0]))" }.joined(separator: ", ")
+        let snapshotKeys = (data["productSnapshot"] as? [String: Any])?.keys.sorted().joined(separator: ", ") ?? "-"
+        let fieldValueKeys = (data["fieldValues"] as? [String: Any])?.keys.sorted().joined(separator: ", ") ?? "-"
+
+        logger.debug("Doc \(id, privacy: .public) shape=\(shape, privacy: .public) keys=[\(keys, privacy: .public)]")
+        logger.debug("Doc \(id, privacy: .public) productSnapshot=[\(snapshotKeys, privacy: .public)] fieldValues=[\(fieldValueKeys, privacy: .public)]")
+
+        let status = Product.text(data["status"]) ?? "nil"
+        let dosage = Product.text(data["dosage"]) ?? "nil"
+        let defaultDosage = Product.text(data["defaultDosage"]) ?? "nil"
+        logger.debug("""
+            Doc \(id, privacy: .public) status=\(status, privacy: .public) \
+            dosage=\(dosage, privacy: .private) defaultDosage(ignored)=\(defaultDosage, privacy: .private)
+            """)
+    }
+
+    private static func typeName(_ value: Any?) -> String {
+        switch value {
+        case nil, is NSNull: "null"
+        case is String: "string"
+        case let number as NSNumber where CFGetTypeID(number) == CFBooleanGetTypeID(): "bool"
+        case is NSNumber: "number"
+        case is Timestamp: "timestamp"
+        case is [String: Any]: "map"
+        case is [Any]: "array"
+        case is DocumentReference: "reference"
+        default: String(describing: type(of: value!))
+        }
+    }
+
+    private static func logError(_ message: StaticString, _ error: Error) {
+        let nsError = error as NSError
+        let code = nsError.domain == FirestoreErrorDomain
+            ? FirestoreErrorCode.Code(rawValue: nsError.code).map { String(describing: $0) } ?? "\(nsError.code)"
+            : "\(nsError.code)"
+        logger.error("""
+            \(message, privacy: .public): domain=\(nsError.domain, privacy: .public) \
+            code=\(code, privacy: .public) \(nsError.localizedDescription, privacy: .public)
+            """)
+        if nsError.domain == FirestoreErrorDomain, nsError.code == FirestoreErrorCode.permissionDenied.rawValue {
+            logger.error("Permission denied: the deployed rules must let a linked client read users/{ownerUid}/assignments where clientId matches clientLinks/{uid}.clientId")
+        }
     }
 }

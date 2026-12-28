@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import OSLog
 
 /// Loads, filters and searches the signed-in client's products for the Products tab.
 @MainActor
@@ -11,18 +12,27 @@ final class ProductsViewModel {
         case failed(ProductServiceError)
     }
 
-    private(set) var state: LoadState
+    private(set) var state: LoadState {
+        didSet {
+            guard state != oldValue else { return }
+            logger.info("State: \(String(describing: oldValue), privacy: .public) → \(String(describing: self.state), privacy: .public)")
+        }
+    }
     /// Every product visible to the client, sorted by name.
     private(set) var products: [Product]
     /// Set when a pull-to-refresh fails while products are already on screen.
     private(set) var refreshError: ProductServiceError?
     var searchText = ""
+    /// Changing this restarts the live listener; the view keys its `.task` on it.
+    private(set) var listenerGeneration = 0
 
-    @ObservationIgnored private let uid: String
+    @ObservationIgnored private var isListening = false
+    @ObservationIgnored private let logger = ProductService.logger
+    @ObservationIgnored private let profile: ClientProfile?
     @ObservationIgnored private let service: ProductService?
 
-    init(uid: String, service: ProductService = ProductService()) {
-        self.uid = uid
+    init(profile: ClientProfile, service: ProductService = ProductService()) {
+        self.profile = profile
         self.service = service
         state = .loading
         products = []
@@ -30,7 +40,7 @@ final class ProductsViewModel {
 
     /// For previews: fixed data, no Firestore.
     init(previewProducts: [Product], state: LoadState = .loaded) {
-        uid = ""
+        profile = nil
         service = nil
         self.state = state
         products = Self.prepare(previewProducts)
@@ -53,11 +63,16 @@ final class ProductsViewModel {
 
     /// Listens for live changes until the calling task is cancelled (the view disappears).
     func listen() async {
-        guard let service else { return }
-        if case .failed = state { state = .loading }
+        guard let service, let profile else { return }
+        logger.info("listen() started (generation \(self.listenerGeneration, privacy: .public))")
+        isListening = true
+        defer {
+            isListening = false
+            logger.info("listen() ended")
+        }
 
         do {
-            for try await latest in service.products(for: uid) {
+            for try await latest in service.products(for: profile) {
                 products = Self.prepare(latest)
                 state = .loaded
                 refreshError = nil
@@ -65,6 +80,7 @@ final class ProductsViewModel {
         } catch {
             guard !Task.isCancelled else { return }
             let failure = error as? ProductServiceError ?? .failed
+            logger.error("Listener ended with \(String(describing: failure), privacy: .public); \(self.products.count, privacy: .public) product(s) on screen")
             if products.isEmpty {
                 state = .failed(failure)
             } else {
@@ -74,14 +90,29 @@ final class ProductsViewModel {
         }
     }
 
+    /// Re-attempts loading after a failure, restarting the live listener.
+    func retry() {
+        logger.info("Retry requested")
+        state = .loading
+        refreshError = nil
+        listenerGeneration += 1
+    }
+
     /// Pull-to-refresh: re-reads from the server.
     func refresh() async {
-        guard let service else { return }
+        guard let service, let profile else { return }
+        logger.info("Pull-to-refresh started")
         do {
-            products = Self.prepare(try await service.fetchProducts(for: uid))
+            products = Self.prepare(try await service.fetchProducts(for: profile))
             state = .loaded
             refreshError = nil
+            // A listener that failed earlier has stopped; start a new one for live updates.
+            if !isListening {
+                logger.info("Restarting stopped listener after successful refresh")
+                listenerGeneration += 1
+            }
         } catch {
+            logger.error("Pull-to-refresh failed: \(String(describing: error), privacy: .public)")
             if products.isEmpty {
                 state = .failed(error)
             } else {
@@ -92,8 +123,22 @@ final class ProductsViewModel {
 
     /// Hides products that aren't currently assigned and sorts the rest alphabetically.
     private static func prepare(_ products: [Product]) -> [Product] {
-        products
-            .filter(\.isVisibleToClient)
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let visible = products.filter(\.isVisibleToClient)
+
+        let hidden = products.filter { !$0.isVisibleToClient }
+        if !hidden.isEmpty {
+            let byStatus = Dictionary(grouping: hidden, by: { $0.status ?? "nil" })
+                .map { "\($0.key)=\($0.value.count)" }
+                .sorted()
+                .joined(separator: ", ")
+            ProductService.logger.info("Hid \(hidden.count, privacy: .public) non-active product(s): \(byStatus, privacy: .public)")
+        }
+        let missingDosage = visible.filter { $0.dosage == nil }.map(\.id)
+        if !missingDosage.isEmpty {
+            ProductService.logger.debug("No assigned dosage on: \(missingDosage.joined(separator: ", "), privacy: .public)")
+        }
+        ProductService.logger.info("Showing \(visible.count, privacy: .public) of \(products.count, privacy: .public) product(s)")
+
+        return visible.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 }

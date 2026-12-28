@@ -39,34 +39,34 @@ private struct ProductDetailContent: View {
                 header
 
                 DetailSection(title: "Product Information", systemImage: "shippingbox.fill", rows: [
-                    .init("Brand", product.brand),
-                    .init("Category", product.category),
-                    .init("Description", product.description),
-                    .init("Ingredients", product.ingredients),
+                    .field("Brand", product.brand),
+                    .field("Category", product.category),
+                    .field("Description", product.description),
+                    .field("Ingredients", product.ingredients),
                 ])
 
                 DetailSection(title: "Assigned Usage", systemImage: "pills.fill", rows: [
-                    .init("Dosage", product.dosage),
-                    .init("Dosage unit", product.dosage == nil ? nil : product.dosageUnit),
-                    .init("Frequency", product.frequency),
-                    .init("Recommended time", product.recommendedTime),
-                    .init("Duration", product.duration),
-                    .init("Start date", product.startDate.map(Self.format)),
-                    .init("End date", product.endDate.map(Self.format)),
+                    .field("Dosage", product.dosage),
+                    .field("Dosage unit", product.dosage == nil ? nil : product.dosageUnit),
+                    .field("Frequency", product.frequency),
+                    .field("Recommended time", product.recommendedTime),
+                    .field("Duration", product.duration),
+                    .field("Start date", product.startDate?.formatted(date: .long, time: .omitted)),
+                    .field("End date", product.endDate?.formatted(date: .long, time: .omitted)),
                 ])
 
                 DetailSection(title: "Instructions", systemImage: "list.bullet.clipboard.fill", rows: [
-                    .init("Instructions for use", product.instructions),
-                    .init("Additional instructions", product.additionalInstructions),
-                    .init("Storage instructions", product.storageInstructions),
-                    .init("Warnings or precautions", product.warnings, isWarning: true),
-                    .init("Notes", product.notes),
+                    .field("Instructions for use", product.instructions),
+                    .field("Additional instructions", product.additionalInstructions),
+                    .field("Storage instructions", product.storageInstructions),
+                    .field("Warnings or precautions", product.warnings, isWarning: true),
+                    .field("Notes", product.notes),
                 ])
 
                 DetailSection(
                     title: "Additional Details",
                     systemImage: "info.circle.fill",
-                    rows: product.additionalFields.map { .init(verbatim: $0.label, $0.value, url: $0.url) }
+                    rows: product.additionalFields.map { .extra($0.label, $0.value, url: $0.url) }
                 )
             }
             .padding(20)
@@ -102,10 +102,6 @@ private struct ProductDetailContent: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
-
-    private static func format(_ date: Date) -> String {
-        date.formatted(date: .long, time: .omitted)
-    }
 }
 
 /// A titled card of label/value rows. Renders nothing when no row has a value.
@@ -117,21 +113,15 @@ private struct DetailSection: View {
         var isWarning = false
         let id: String
 
-        /// `nil` values produce no row.
-        init?(_ label: LocalizedStringResource, _ value: String?, isWarning: Bool = false) {
+        /// A fixed field. `nil` values produce no row.
+        static func field(_ label: LocalizedStringResource, _ value: String?, isWarning: Bool = false) -> Row? {
             guard let value else { return nil }
-            self.label = Text(label)
-            self.value = value
-            self.isWarning = isWarning
-            id = label.key
+            return Row(label: Text(label), value: value, isWarning: isWarning, id: label.key)
         }
 
-        /// For labels that come from data, e.g. coach-selected optional fields.
-        init(verbatim label: String, _ value: String, url: URL?) {
-            self.label = Text(verbatim: label)
-            self.value = value
-            self.url = url
-            id = label
+        /// A field whose label comes from data, e.g. a coach-selected optional field.
+        static func extra(_ label: String, _ value: String, url: URL?) -> Row? {
+            Row(label: Text(verbatim: label), value: value, url: url, id: label)
         }
     }
 

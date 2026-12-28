@@ -1,7 +1,8 @@
 import Foundation
 import FirebaseFirestore
 
-/// A product assigned to the signed-in client, read from `users/{clientUid}/products/{productId}`.
+/// A product assigned to the signed-in client, read from the coach's
+/// `users/{ownerUid}/assignments/{assignmentId}` documents (see `ProductService`).
 ///
 /// Field names follow the Lattice web portal's schema (`src/types`, `src/lib/assignments.ts`).
 /// A document can be shaped like an assignment, with individualized usage fields at the top
@@ -12,7 +13,7 @@ import FirebaseFirestore
 /// (top level or inside `productSnapshot`) is never used, so a coach's default can't be shown in
 /// place of the client's own dosage. The same applies to every other usage field: frequency,
 /// timing, duration and instructions come only from the client's record, never the snapshot.
-struct Product: Identifiable, Hashable, Sendable {
+nonisolated struct Product: Identifiable, Hashable, Sendable {
     /// One displayable value, used for optional fields the coach chose to include.
     struct Field: Hashable, Sendable, Identifiable {
         let key: String
@@ -87,7 +88,7 @@ struct Product: Identifiable, Hashable, Sendable {
 
 // MARK: - Firestore mapping
 
-extension Product {
+nonisolated extension Product {
     /// Optional catalog fields shown in the detail screen's "Additional details" section, keyed
     /// by the web portal's field names. `imageUrl` is left out because products are text-only.
     private static let additionalFieldLabels: KeyValuePairs<String, String.LocalizationValue> = [
@@ -225,7 +226,7 @@ extension Product {
 
 // MARK: - Previews
 
-extension Product {
+nonisolated extension Product {
     /// Builds a product directly, for previews.
     init(
         id: String,

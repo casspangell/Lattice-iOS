@@ -208,88 +208,28 @@ private struct ProductPreviewRow: View {
 
 // MARK: - Messages
 
+/// The client's latest messages, kept live by `MessagesStore`. Tapping opens the Messages tab.
 private struct MessagesSummaryCard: View {
-    @Environment(DashboardStore.self) private var dashboard
+    @Environment(MessagesStore.self) private var messages
+
+    /// How many of the newest messages to preview.
+    private let previewCount = 3
 
     var body: some View {
         LatticeCard {
             CardHeader(title: "Messages", systemImage: "message.fill", showsChevron: true)
 
-            switch dashboard.conversations {
-            case nil:
-                CardLoading()
-            case .loaded:
-                StatValue(
-                    value: dashboard.unreadMessageCount,
-                    caption: dashboard.unreadMessageCount == 1 ? "unread message" : "unread messages"
-                )
-                if let message = dashboard.latestMessage {
-                    MessagePreview(
-                        sender: message.sender == .owner ? coachName : String(localized: "You"),
-                        text: message.body,
-                        date: message.date
-                    )
-                } else if let conversation = dashboard.latestConversation, let text = conversation.lastMessage {
-                    // Individual messages couldn't be read; the conversation's summary has no sender.
-                    MessagePreview(sender: nil, text: text, date: conversation.lastMessageAt)
-                } else {
-                    CardMessage(
-                        systemImage: "bubble.left.and.bubble.right",
-                        message: String(localized: "No messages yet. Conversations with your coach will show up here.")
-                    )
+            if messages.state == .loaded, !messages.messages.isEmpty {
+                VStack(spacing: 10) {
+                    ForEach(messages.latest(previewCount)) { message in
+                        MessageRowView(message: message, bodyLineLimit: 3)
+                    }
                 }
-            case .unavailable:
-                CardMessage(
-                    systemImage: "clock",
-                    message: String(localized: "Messaging with your coach will be available here soon.")
-                )
-            case .failed:
-                CardMessage(
-                    systemImage: "wifi.exclamationmark",
-                    message: String(localized: "We couldn't load your messages. Pull down to try again.")
-                )
+            } else {
+                MessagesStatusView()
             }
         }
-    }
-
-    private var coachName: String {
-        dashboard.profile.coachName ?? String(localized: "Your coach")
-    }
-}
-
-private struct MessagePreview: View {
-    let sender: String?
-    let text: String
-    let date: Date?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                if let sender {
-                    Text(sender)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(LatticeTheme.primaryText)
-                } else {
-                    Text("Latest message")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(LatticeTheme.primaryText)
-                }
-                Spacer()
-                if let date {
-                    Text(date, format: .relative(presentation: .named))
-                        .font(.caption)
-                        .foregroundStyle(LatticeTheme.secondaryText)
-                }
-            }
-            Text(text)
-                .font(.subheadline)
-                .foregroundStyle(LatticeTheme.secondaryText)
-                .lineLimit(2)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(LatticeTheme.background.opacity(0.6), in: .rect(cornerRadius: 14))
-        .accessibilityElement(children: .combine)
+        .animation(.easeInOut(duration: 0.2), value: messages.messages)
     }
 }
 
@@ -361,11 +301,13 @@ private struct ActivityRow: View {
 #Preview("Loaded") {
     HomeView(selectTab: { _ in })
         .environment(DashboardStore.preview)
+        .environment(MessagesStore.preview)
         .preferredColorScheme(.dark)
 }
 
 #Preview("Empty") {
     HomeView(selectTab: { _ in })
         .environment(DashboardStore.emptyPreview)
+        .environment(MessagesStore(previewMessages: []))
         .preferredColorScheme(.dark)
 }

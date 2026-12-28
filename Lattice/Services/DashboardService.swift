@@ -28,7 +28,7 @@ struct DashboardSnapshot: Equatable {
 ///
 /// All data lives in the coach's workspace, `users/{ownerUid}`:
 /// - `assignments` where `clientId == profile.clientId`
-/// - `conversations` where `clientUid == profile.uid`, ordered by `updatedAt` (indexed)
+/// - `conversations/{profile.clientId}` (the conversation ID is the client ID)
 /// - `conversations/{id}/messages` where `status in [sent, delivered, read, failed]`, ordered by
 ///   `createdAt` (indexed). These are the only statuses the rules let a client read.
 struct DashboardService {
@@ -75,18 +75,16 @@ struct DashboardService {
     }
 
     private func fetchConversations(for profile: ClientProfile) async -> SectionResult<[ConversationSummary]> {
-        guard !profile.ownerUid.isEmpty else { return .unavailable }
+        guard !profile.ownerUid.isEmpty, !profile.clientId.isEmpty else { return .unavailable }
 
-        // The `clientUid` filter is required: the rules only allow reading conversations whose
-        // `clientUid` is the signed-in user.
-        let query = db.collection("users").document(profile.ownerUid)
-            .collection("conversations")
-            .whereField("clientUid", isEqualTo: profile.uid)
-            .order(by: "updatedAt", descending: true)
+        // The client's conversation is keyed by the coach's client document ID, not the Auth UID.
+        let reference = db.collection("users").document(profile.ownerUid)
+            .collection("conversations").document(profile.clientId)
 
         return await run("conversations") {
-            let snapshot = try await query.getDocuments()
-            return snapshot.documents.map { ConversationSummary(id: $0.documentID, data: $0.data()) }
+            let snapshot = try await reference.getDocument()
+            guard let data = snapshot.data() else { return [] }
+            return [ConversationSummary(id: snapshot.documentID, data: data)]
         }
     }
 
@@ -110,16 +108,15 @@ struct DashboardService {
         var anyFailed = false
 
         for conversationId in conversationIds {
-            // Uses the existing (status ASC, createdAt ASC) index; `limit(toLast:)` takes the
-            // newest messages without needing a descending index.
+            // Uses the existing (status ASC, createdAt ASC) index. `limit(toLast:)` would run the
+            // query descending and need a separate index, so take the newest messages in code.
             let query = workspace.collection("conversations").document(conversationId)
                 .collection("messages")
                 .whereField("status", in: ClientMessage.clientVisibleStatuses)
                 .order(by: "createdAt")
-                .limit(toLast: messagesPerConversation)
 
             let result = await run("messages") {
-                try await query.getDocuments().documents.compactMap {
+                try await query.getDocuments().documents.suffix(messagesPerConversation).compactMap {
                     ClientMessage(id: $0.documentID, conversationId: conversationId, data: $0.data())
                 }
             }

@@ -66,3 +66,23 @@ extension DashboardStore {
         )
     }
 }
+
+extension MessagesStore {
+    static var preview: MessagesStore {
+        let now = Date.now
+        return MessagesStore(previewMessages: [
+            ClientMessage(
+                id: "m0", conversationId: "preview-client", sender: .client,
+                body: "Thanks! I started the magnesium on Monday.",
+                date: now.addingTimeInterval(-86_400)
+            ),
+            ClientMessage(
+                id: "m1", conversationId: "preview-client", sender: .owner,
+                subject: "Checking in",
+                body: "How are you feeling since starting the magnesium? Any changes in your sleep?",
+                status: "delivered",
+                date: now.addingTimeInterval(-3_600)
+            ),
+        ])
+    }
+}

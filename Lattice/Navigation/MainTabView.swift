@@ -13,14 +13,17 @@ enum AppTab: Hashable {
 struct MainTabView: View {
     @State private var selection: AppTab = .home
     @State private var dashboard: DashboardStore
+    @State private var messages: MessagesStore
 
     init(profile: ClientProfile) {
         _dashboard = State(initialValue: DashboardStore(profile: profile))
+        _messages = State(initialValue: MessagesStore(profile: profile))
     }
 
     /// For previews: starts with already-loaded data.
-    init(store: DashboardStore) {
+    init(store: DashboardStore, messages: MessagesStore) {
         _dashboard = State(initialValue: store)
+        _messages = State(initialValue: messages)
     }
 
     var body: some View {
@@ -36,7 +39,8 @@ struct MainTabView: View {
             Tab("Messages", systemImage: "message", value: AppTab.messages) {
                 MessagesView()
             }
-            .badge(dashboard.unreadMessageCount)
+            // Counted from the live messages, so it updates as soon as messages are read.
+            .badge(messages.unreadCount)
 
             Tab("Profile", systemImage: "person.crop.circle", value: AppTab.profile) {
                 ProfileView()
@@ -49,11 +53,14 @@ struct MainTabView: View {
             Task { await dashboard.refreshProfile() }
         }
         .environment(dashboard)
+        .environment(messages)
+        // Live for the whole signed-in session; restarted by `MessagesStore.retry()`.
+        .task(id: messages.listenerGeneration) { await messages.listen() }
     }
 }
 
 #Preview {
-    MainTabView(store: .preview)
+    MainTabView(store: .preview, messages: .preview)
         .environment(SessionStore(firebaseStatus: .missingConfigurationFile))
         .preferredColorScheme(.dark)
 }
