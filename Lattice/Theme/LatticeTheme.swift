@@ -12,6 +12,8 @@ enum LatticeTheme {
     static let error = Color(hex: 0xF29CAB)
     /// Highlights new (unread) messages from the coach.
     static let newMessage = Color(hex: 0xF7B97A)
+    /// The "Keep as New" swipe action.
+    static let keepAsNew = Color(hex: 0x9FD3F7)
 
     static let cornerRadius: CGFloat = 12
 

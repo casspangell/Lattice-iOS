@@ -1,21 +1,16 @@
 import SwiftUI
 
-/// One message: sender, timestamp, subject and body. New (unread) coach messages are
-/// highlighted in light orange.
-/// When `marksAsRead` is set, the row reports when it's shown so the message is marked read.
+/// A message preview in a list: sender, timestamp, subject and, optionally, the start of the
+/// body. New (unread) coach messages are highlighted in light orange. Tapping a row opens
+/// `MessageDetailView`, which shows the whole message and marks it read; showing the row never
+/// does.
 struct MessageRowView: View {
-    @Environment(MessagesStore.self) private var store
     @Environment(DashboardStore.self) private var dashboard
 
     let message: ClientMessage
-    /// Dashboard previews truncate long messages; the Messages tab shows them in full.
-    var bodyLineLimit: Int? = nil
-    /// Only the Messages tab marks messages read. The dashboard preview leaves them unread so
-    /// the unread count stays visible until the client opens the conversation.
-    var marksAsRead = false
-    /// Keeps the new highlight on a message that was just marked read, so it doesn't vanish
-    /// while the client is still looking at it.
-    var highlightsAsNew = false
+    /// The Messages tab shows only the subject; the Home card also previews the body.
+    var showsBody = true
+    var bodyLineLimit = 3
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -35,19 +30,31 @@ struct MessageRowView: View {
                         .font(.caption)
                         .foregroundStyle(LatticeTheme.secondaryText)
                 }
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(LatticeTheme.secondaryText)
+                    .accessibilityHidden(true)
             }
 
-            if let subject = message.subject {
-                Text(subject)
+            if showsBody {
+                if let subject = message.subject {
+                    Text(subject)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(LatticeTheme.primaryText)
+                }
+
+                Text(message.body)
+                    .font(.subheadline)
+                    .foregroundStyle(message.subject == nil ? LatticeTheme.primaryText : LatticeTheme.secondaryText)
+                    .lineLimit(bodyLineLimit)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                // Subject only. Messages without one fall back to the body's first line.
+                Text(message.subject ?? message.body)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(LatticeTheme.primaryText)
+                    .lineLimit(1)
             }
-
-            Text(message.body)
-                .font(.subheadline)
-                .foregroundStyle(message.subject == nil ? LatticeTheme.primaryText : LatticeTheme.secondaryText)
-                .lineLimit(bodyLineLimit)
-                .fixedSize(horizontal: false, vertical: true)
 
             if message.sender == .client, message.status == "failed" {
                 Label("Not delivered", systemImage: "exclamationmark.circle")
@@ -69,19 +76,29 @@ struct MessageRowView: View {
         }
         .animation(.easeInOut(duration: 0.25), value: isNew)
         .accessibilityElement(children: .combine)
-        .onAppear {
-            if marksAsRead { store.messageDisplayed(message) }
-        }
+        .accessibilityHint("Opens the message")
     }
 
-    private var isNew: Bool { message.isUnreadFromCoach || highlightsAsNew }
+    private var isNew: Bool { message.isUnreadFromCoach }
 
     private var senderName: String {
-        switch message.sender {
-        case .owner: dashboard.profile.coachName ?? String(localized: "Your coach")
+        message.senderName(coachName: dashboard.profile.coachName)
+    }
+}
+
+extension ClientMessage {
+    /// "You", or the coach's name.
+    func senderName(coachName: String?) -> String {
+        switch sender {
+        case .owner: coachName ?? String(localized: "Your coach")
         case .client: String(localized: "You")
         }
     }
+}
+
+/// Navigation value for opening a message.
+struct MessageRoute: Hashable {
+    let id: ClientMessage.ID
 }
 
 /// Loading, error and empty states shared by the dashboard card and the Messages tab.

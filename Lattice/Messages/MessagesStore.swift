@@ -23,11 +23,6 @@ final class MessagesStore {
     private(set) var archivedIDs: Set<ClientMessage.ID> {
         didSet { flags?.save(archivedIDs, as: .archived) }
     }
-    /// Messages the client chose to keep as new. These aren't marked read automatically when
-    /// shown, until the client marks them read or archives them.
-    private(set) var keptNewIDs: Set<ClientMessage.ID> {
-        didSet { flags?.save(keptNewIDs, as: .keptNew) }
-    }
     /// Changing this restarts the listener; `MainTabView` keys its `.task` on it.
     private(set) var listenerGeneration = 0
 
@@ -36,20 +31,12 @@ final class MessagesStore {
     @ObservationIgnored private let logger = MessageService.logger
     @ObservationIgnored private let flags: LocalMessageFlags?
 
-    /// Coach messages that have been on screen and are waiting to be marked read.
-    @ObservationIgnored private var pendingReads: Set<ClientMessage.ID> = []
-    /// Messages already sent to Firestore as read, so they aren't submitted again while the
-    /// listener catches up.
-    @ObservationIgnored private var submittedReads: Set<ClientMessage.ID> = []
-    @ObservationIgnored private var readTask: Task<Void, Never>?
-
     init(profile: ClientProfile, service: MessageService = MessageService()) {
         self.profile = profile
         self.service = service
         let flags = LocalMessageFlags(profile: profile)
         self.flags = flags
         archivedIDs = flags.load(.archived)
-        keptNewIDs = flags.load(.keptNew)
         state = .loading
         messages = []
     }
@@ -60,7 +47,6 @@ final class MessagesStore {
         service = nil
         flags = nil
         archivedIDs = []
-        keptNewIDs = []
         self.state = state
         messages = previewMessages
     }
@@ -87,6 +73,10 @@ final class MessagesStore {
         Array(inboxMessages.suffix(count).reversed())
     }
 
+    func message(withID id: ClientMessage.ID) -> ClientMessage? {
+        messages.first { $0.id == id }
+    }
+
     // MARK: - Loading
 
     /// Listens for message changes until the calling task is cancelled.
@@ -111,66 +101,26 @@ final class MessagesStore {
         listenerGeneration += 1
     }
 
-    // MARK: - Read receipts
+    // MARK: - Read state
 
-    /// Call when a message is shown on screen. Unread coach messages are marked read shortly
-    /// after, batched so scrolling through several messages makes one request.
-    func messageDisplayed(_ message: ClientMessage) {
-        guard service != nil, message.isUnreadFromCoach,
-              !keptNewIDs.contains(message.id),
-              !submittedReads.contains(message.id)
-        else { return }
-
-        pendingReads.insert(message.id)
-        guard readTask == nil else { return }
-        readTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(500))
-            await self?.flushReads()
+    /// Marks a coach message read. Called when the client opens it, swipes "Mark as Read", or
+    /// archives it. Lists never mark messages read just by showing them.
+    func markRead(_ message: ClientMessage) {
+        // The transaction re-checks the message and only changes it if it's still unread.
+        guard let service, message.isUnreadFromCoach else { return }
+        Task {
+            do {
+                try await service.markRead([message.id], for: profile)
+            } catch {
+                logger.error("Couldn't mark message read: \(String(describing: error), privacy: .public)")
+            }
         }
     }
 
-    private func flushReads() async {
-        // Messages displayed from here on start a new batch.
-        readTask = nil
-        guard let service, !pendingReads.isEmpty else { return }
-
-        let ids = Array(pendingReads)
-        pendingReads.removeAll()
-        submittedReads.formUnion(ids)
-
-        do {
-            try await service.markRead(ids, for: profile)
-        } catch {
-            // Allow another attempt the next time these messages are shown.
-            submittedReads.subtract(ids)
-            logger.error("Couldn't mark \(ids.count, privacy: .public) message(s) read: \(String(describing: error), privacy: .public)")
-        }
-    }
-
-    // MARK: - Swipe actions
-
-    /// Hides the message from the inbox on this device. An unread coach message is marked read,
-    /// so archived messages don't keep the unread count up.
-    func archive(_ message: ClientMessage) {
-        archivedIDs.insert(message.id)
-        keptNewIDs.remove(message.id)
-        if message.sender == .owner {
-            markRead(message)
-        }
-    }
-
-    func unarchive(_ message: ClientMessage) {
-        archivedIDs.remove(message.id)
-    }
-
-    /// Returns a read coach message to unread, and keeps it unread while it's on screen.
+    /// "Keep as New": returns a read coach message to unread.
     func keepAsNew(_ message: ClientMessage) {
-        guard message.sender == .owner else { return }
-        keptNewIDs.insert(message.id)
-        pendingReads.remove(message.id)
-        submittedReads.remove(message.id)
-        // The transaction only changes the message if it's currently read.
-        guard let service else { return }
+        // The transaction re-checks the message and only changes it if it's currently read.
+        guard let service, message.sender == .owner, !message.isUnreadFromCoach else { return }
         Task {
             do {
                 try await service.markUnread([message.id], for: profile)
@@ -180,28 +130,25 @@ final class MessagesStore {
         }
     }
 
-    /// Marks a coach message read now, including one previously kept as new.
-    func markRead(_ message: ClientMessage) {
-        keptNewIDs.remove(message.id)
-        // The transaction only changes the message if it's currently unread.
-        guard let service, message.sender == .owner else { return }
-        submittedReads.insert(message.id)
-        Task {
-            do {
-                try await service.markRead([message.id], for: profile)
-            } catch {
-                submittedReads.remove(message.id)
-                logger.error("Couldn't mark message read: \(String(describing: error), privacy: .public)")
-            }
-        }
+    // MARK: - Archive
+
+    /// Hides the message from the inbox on this device. An unread coach message is marked read,
+    /// so archived messages don't keep the unread count up.
+    func archive(_ message: ClientMessage) {
+        archivedIDs.insert(message.id)
+        markRead(message)
+    }
+
+    func unarchive(_ message: ClientMessage) {
+        archivedIDs.remove(message.id)
     }
 }
 
-/// Per-client message flags that only exist on this device: archived messages, and messages
-/// kept as new. Firestore's rules don't let a client store these on the message itself.
+/// Per-client message flags that only exist on this device. Firestore's rules don't let a
+/// client store these on the message itself.
 struct LocalMessageFlags {
     enum Kind: String {
-        case archived, keptNew
+        case archived
     }
 
     private let keyPrefix: String

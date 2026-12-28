@@ -23,11 +23,7 @@ struct HomeView: View {
                     .buttonStyle(CardButtonStyle())
                     .accessibilityHint("Opens My Products")
 
-                    Button { selectTab(.messages) } label: {
-                        MessagesSummaryCard()
-                    }
-                    .buttonStyle(CardButtonStyle())
-                    .accessibilityHint("Opens Messages")
+                    MessagesSummaryCard(openMessages: { selectTab(.messages) })
 
                     RecentActivityCard()
                 }
@@ -37,9 +33,15 @@ struct HomeView: View {
                 .frame(maxWidth: .infinity)
             }
             .scrollIndicators(.hidden)
+            // Lets the message rows reveal swipe actions, one row at a time.
+            .swipeActionsContainer()
             .background(LatticeTheme.background.ignoresSafeArea())
             .refreshable { await dashboard.refresh() }
             .toolbarVisibility(.hidden, for: .navigationBar)
+            .navigationDestination(for: MessageRoute.self) { route in
+                MessageDetailView(messageID: route.id)
+                    .toolbarVisibility(.visible, for: .navigationBar)
+            }
         }
         .task { await dashboard.loadIfNeeded() }
         .onChange(of: scenePhase) { _, phase in
@@ -208,21 +210,60 @@ private struct ProductPreviewRow: View {
 
 // MARK: - Messages
 
-/// The client's latest messages, kept live by `MessagesStore`. Tapping opens the Messages tab.
+/// The client's latest messages, kept live by `MessagesStore`. The header opens the Messages
+/// tab; each message opens on its own, which marks it read.
 private struct MessagesSummaryCard: View {
     @Environment(MessagesStore.self) private var messages
+
+    let openMessages: () -> Void
 
     /// How many of the newest messages to preview.
     private let previewCount = 3
 
     var body: some View {
         LatticeCard {
-            CardHeader(title: "Messages", systemImage: "message.fill", showsChevron: true)
+            Button(action: openMessages) {
+                CardHeader(title: "Messages", systemImage: "message.fill", showsChevron: true)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Opens Messages")
 
-            if messages.state == .loaded, !messages.messages.isEmpty {
+            if messages.state == .loaded, !messages.inboxMessages.isEmpty {
                 VStack(spacing: 10) {
                     ForEach(messages.latest(previewCount)) { message in
-                        MessageRowView(message: message, bodyLineLimit: 3)
+                        NavigationLink(value: MessageRoute(id: message.id)) {
+                            MessageRowView(message: message, showsBody: false)
+                        }
+                        .buttonStyle(CardButtonStyle())
+                        // Swipe left: archive (on this device), revealed on the right. Restore
+                        // it from the Messages tab's archive.
+                        .swipeActions(edge: .trailing) {
+                            Button { messages.archive(message) } label: {
+                                Label("Archive", systemImage: "archivebox")
+                            }
+                            .tint(LatticeTheme.newMessage)
+                            .labelStyle(.iconOnly)
+                        }
+                        // Swipe right: keep a read coach message as new, or mark a new one
+                        // read, revealed on the left.
+                        .swipeActions(edge: .leading) {
+                            if message.sender == .owner {
+                                if message.isUnreadFromCoach {
+                                    Button { messages.markRead(message) } label: {
+                                        Label("Mark as Read", systemImage: "envelope.open")
+                                    }
+                                    .tint(LatticeTheme.keepAsNew)
+                                    .labelStyle(.iconOnly)
+                                } else {
+                                    Button { messages.keepAsNew(message) } label: {
+                                        Label("Keep as New", systemImage: "envelope.badge")
+                                    }
+                                    .tint(LatticeTheme.keepAsNew)
+                                    .labelStyle(.iconOnly)
+                                }
+                            }
+                        }
                     }
                 }
             } else {

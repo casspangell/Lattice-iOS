@@ -3,14 +3,12 @@ import SwiftUI
 /// The client's conversation with their coach, oldest first. Read-only: sending messages is a
 /// later phase.
 ///
-/// Swipe a message left to archive it (on this device), or right to keep a coach message as
-/// new. A toolbar toggle switches to archived messages, where swiping left restores them.
+/// Tap a message to open it, which marks it read. Swipe left to archive it (on this device), or
+/// right to keep a coach message as new / mark it read. A toolbar toggle switches to archived
+/// messages, where swiping left restores them.
 struct MessagesView: View {
     @Environment(MessagesStore.self) private var store
     @State private var showsArchived = false
-    /// Messages that were new during this visit to the tab. They stay highlighted until the
-    /// client leaves the tab, even though they're marked read as soon as they're shown.
-    @State private var newThisVisit: Set<ClientMessage.ID> = []
 
     private var shownMessages: [ClientMessage] {
         showsArchived ? store.archivedMessages : store.inboxMessages
@@ -57,10 +55,10 @@ struct MessagesView: View {
                 }
             }
             .background(LatticeTheme.background.ignoresSafeArea())
-            .onAppear { rememberNewMessages() }
-            .onChange(of: store.messages) { rememberNewMessages() }
-            .onDisappear { newThisVisit.removeAll() }
             .navigationTitle(showsArchived ? "Archived" : "Messages")
+            .navigationDestination(for: MessageRoute.self) { route in
+                MessageDetailView(messageID: route.id)
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -76,17 +74,11 @@ struct MessagesView: View {
         }
     }
 
-    private func rememberNewMessages() {
-        newThisVisit.formUnion(store.messages.filter(\.isUnreadFromCoach).map(\.id))
-    }
-
     private func row(for message: ClientMessage) -> some View {
-        // Archived messages aren't marked read automatically.
-        MessageRowView(
-            message: message,
-            marksAsRead: !showsArchived,
-            highlightsAsNew: newThisVisit.contains(message.id)
-        )
+        NavigationLink(value: MessageRoute(id: message.id)) {
+            MessageRowView(message: message, showsBody: false)
+        }
+        .buttonStyle(CardButtonStyle())
             // Swipe left: archive, or restore when viewing the archive.
             .swipeActions(edge: .trailing) {
                 if showsArchived {
@@ -101,15 +93,12 @@ struct MessagesView: View {
                     .tint(LatticeTheme.accent)
                 }
             }
-            // Swipe right: keep a coach message as new, or mark a kept message read. Only coach
+            // Swipe right: keep a read coach message as new, or mark a new one read. Only coach
             // messages have a read state for the client.
             .swipeActions(edge: .leading) {
                 if message.sender == .owner {
-                    if store.keptNewIDs.contains(message.id) {
-                        Button {
-                            newThisVisit.remove(message.id)
-                            store.markRead(message)
-                        } label: {
+                    if message.isUnreadFromCoach {
+                        Button { store.markRead(message) } label: {
                             Label("Mark as Read", systemImage: "envelope.open")
                         }
                         .tint(LatticeTheme.secondaryAccent)
@@ -117,7 +106,7 @@ struct MessagesView: View {
                         Button { store.keepAsNew(message) } label: {
                             Label("Keep as New", systemImage: "envelope.badge")
                         }
-                        .tint(LatticeTheme.newMessage)
+                        .tint(LatticeTheme.keepAsNew)
                     }
                 }
             }
