@@ -46,7 +46,11 @@ struct ProductListScreen: View {
                 .background(LatticeTheme.background.ignoresSafeArea())
                 .navigationTitle("My Products")
                 .navigationSubtitle("Your assigned products")
-                .searchable(text: $viewModel.searchText, prompt: "Search by name or brand")
+                .searchable(
+                    text: $viewModel.searchText,
+                    placement: .navigationBarDrawer(displayMode: .always),
+                    prompt: "Search by name or brand"
+                )
                 .navigationDestination(for: ProductRoute.self) { route in
                     ProductDetailView(productID: route.id, viewModel: viewModel)
                 }
@@ -89,7 +93,7 @@ struct ProductListScreen: View {
         let products = viewModel.filteredProducts
 
         return ScrollView {
-            LazyVStack(spacing: 12) {
+            LazyVStack(spacing: 10) {
                 if let error = viewModel.refreshError {
                     LatticeErrorMessage(message: error.localizedDescription)
                         .padding(.horizontal, 4)

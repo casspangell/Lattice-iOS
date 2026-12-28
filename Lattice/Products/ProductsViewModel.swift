@@ -68,6 +68,12 @@ final class ProductsViewModel {
         try await service.requestReorder(productID: productID, for: profile)
     }
 
+    /// Withdraws a pending reorder request. The live listener re-enables the Reorder button.
+    func cancelReorder(for productID: Product.ID) async throws(ProductServiceError) {
+        guard let service, let profile else { return }
+        try await service.cancelReorder(productID: productID, for: profile)
+    }
+
     // MARK: - Loading
 
     /// Listens for live changes until the calling task is cancelled (the view disappears).

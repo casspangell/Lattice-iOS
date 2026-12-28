@@ -89,20 +89,18 @@ struct MessageDetailView: View {
                 .padding(.top, 16)
             }
 
-            // Clients reply to their coach's messages.
-            if message.sender == .owner {
-                Button {
-                    isReplying = true
-                } label: {
-                    Label("Reply", systemImage: "arrowshape.turn.up.left")
-                        .font(.body.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .tint(LatticeTheme.accent)
-                .padding(.top, 32)
+            // Any message can be replied to; replies always go to the coach.
+            Button {
+                isReplying = true
+            } label: {
+                Label("Reply", systemImage: "arrowshape.turn.up.left")
+                    .font(.body.weight(.semibold))
+                    .frame(maxWidth: .infinity)
             }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .tint(LatticeTheme.accent)
+            .padding(.top, 32)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -111,6 +109,14 @@ struct MessageDetailView: View {
     private func toolbar(for message: ClientMessage) -> some ToolbarContent {
         // Keep as New and Archive side by side in one group on the right.
         ToolbarItemGroup(placement: .topBarTrailing) {
+            // Always reachable, even when a long message pushes the bottom button off screen.
+            Button {
+                isReplying = true
+            } label: {
+                Label("Reply", systemImage: "arrowshape.turn.up.left")
+                    .foregroundStyle(LatticeTheme.secondaryAccent)
+            }
+            .tint(LatticeTheme.secondaryAccent)
             if message.sender == .owner {
                 Button {
                     store.keepAsNew(message)
@@ -163,7 +169,7 @@ private struct ReplyBubble: View {
 
             Text(reply.body)
                 .font(.body)
-                .foregroundStyle(LatticeTheme.primaryText)
+                .foregroundStyle(LatticeTheme.secondaryAccent)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -180,6 +186,8 @@ private struct ReplyBubble: View {
             RoundedRectangle(cornerRadius: LatticeTheme.cornerRadius)
                 .stroke(LatticeTheme.border)
         }
+        // Indent replies under the message they answer.
+        .padding(.leading, 20)
         .accessibilityElement(children: .combine)
     }
 }
@@ -205,7 +213,8 @@ struct ReplyComposerView: View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("To \(original.senderName(coachName: dashboard.profile.coachName))")
+                    // Replies always go to the coach, even when replying to the client's own message.
+                    Text("To \(dashboard.profile.coachName ?? String(localized: "Your coach"))")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(LatticeTheme.secondaryAccent)
                     let subject = MessagesStore.replySubject(for: original.subject)

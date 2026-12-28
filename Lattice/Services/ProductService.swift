@@ -157,6 +157,21 @@ nonisolated struct ProductService: Sendable {
         }
     }
 
+    /// Withdraws a pending reorder request: clears the flag and removes its timestamp.
+    func cancelReorder(productID: Product.ID, for profile: ClientProfile) async throws(ProductServiceError) {
+        let document = try assignments(for: profile).document(productID)
+        do {
+            try await document.updateData([
+                "reorderRequested": false,
+                "reorderRequestedAt": FieldValue.delete(),
+            ])
+            logger.info("Reorder cancelled for doc \(productID, privacy: .public)")
+        } catch {
+            Self.logError("Reorder cancel failed", error, isWrite: true)
+            throw ProductServiceError(error)
+        }
+    }
+
     private static func map(_ documents: [QueryDocumentSnapshot]) -> [Product] {
         let products = documents.compactMap { document -> Product? in
             let data = document.data()

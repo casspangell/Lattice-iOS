@@ -6,14 +6,16 @@ struct ProductRowView: View {
     let product: Product
 
     var body: some View {
+        // Matches the tutorial's product row: a single-line name with the status pill beside it,
+        // "Brand · Category" just below, then the dosage pill and frequency on one line.
         HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .center, spacing: 8) {
                         Text(product.name)
                             .font(.headline)
                             .foregroundStyle(LatticeTheme.primaryText)
-                            .multilineTextAlignment(.leading)
+                            .lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
 
                         if let status = product.statusLabel {
@@ -23,7 +25,7 @@ struct ProductRowView: View {
 
                     if let subtitle {
                         Text(subtitle)
-                            .font(.subheadline)
+                            .font(.footnote)
                             .foregroundStyle(LatticeTheme.secondaryText)
                             .lineLimit(1)
                     }
@@ -42,8 +44,8 @@ struct ProductRowView: View {
                 .foregroundStyle(LatticeTheme.secondaryText)
                 .accessibilityHidden(true)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(LatticeTheme.cardBackground, in: .rect(cornerRadius: LatticeTheme.cardCornerRadius - 4))
         .overlay {

@@ -11,6 +11,8 @@ struct ProductDetailView: View {
     @State private var isRequestingReorder = false
     @State private var reorderConfirmed = false
     @State private var reorderError: ProductServiceError?
+    @State private var reorderErrorIsCancel = false
+    @State private var confirmingCancelReorder = false
 
     var body: some View {
         Group {
@@ -41,8 +43,16 @@ struct ProductDetailView: View {
         } message: {
             Text("Your coach has been notified that you need more of this product.")
         }
+        .alert("Cancel reorder request?", isPresented: $confirmingCancelReorder) {
+            Button("Cancel Request", role: .destructive) {
+                Task { await cancelReorder() }
+            }
+            Button("Keep Request", role: .cancel) {}
+        } message: {
+            Text("Your coach will no longer see that you need more of this product.")
+        }
         .alert(
-            "Couldn't request a reorder",
+            reorderErrorIsCancel ? "Couldn't cancel the reorder" : "Couldn't request a reorder",
             isPresented: Binding(get: { reorderError != nil }, set: { if !$0 { reorderError = nil } }),
             presenting: reorderError
         ) { _ in
@@ -50,7 +60,9 @@ struct ProductDetailView: View {
         } message: { error in
             switch error {
             case .notSignedIn:
-                Text("Your session has ended. Sign in again to request a reorder.")
+                Text(reorderErrorIsCancel
+                     ? "Your session has ended. Sign in again to cancel the reorder."
+                     : "Your session has ended. Sign in again to request a reorder.")
             case .permissionDenied:
                 Text("Reorders aren't available to your account yet. Contact your coach if this continues.")
             case .failed:
@@ -65,9 +77,16 @@ struct ProductDetailView: View {
             ProgressView()
                 .tint(LatticeTheme.secondaryAccent)
         } else if product.reorderRequested {
-            Button("Requested") {}
-                .disabled(true)
-                .accessibilityHint("A reorder has already been requested for this product")
+            // Same capsule as Reorder, in grey, so it reads as already done.
+            Button {
+                confirmingCancelReorder = true
+            } label: {
+                Text("Requested")
+                    .foregroundStyle(LatticeTheme.background)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(LatticeTheme.secondaryText)
+            .accessibilityHint("A reorder has been requested. Tap to cancel the request")
         } else {
             Button {
                 Task { await requestReorder(product) }
@@ -89,6 +108,19 @@ struct ProductDetailView: View {
             try await viewModel.requestReorder(for: product.id)
             reorderConfirmed = true
         } catch {
+            reorderErrorIsCancel = false
+            reorderError = error
+        }
+    }
+
+    /// Clears the reorder flag in Firestore after the user confirms.
+    private func cancelReorder() async {
+        isRequestingReorder = true
+        defer { isRequestingReorder = false }
+        do {
+            try await viewModel.cancelReorder(for: productID)
+        } catch {
+            reorderErrorIsCancel = true
             reorderError = error
         }
     }

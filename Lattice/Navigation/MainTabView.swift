@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The tabs of the signed-in app.
 enum AppTab: Hashable {
-    case home, products, messages, profile
+    case home, products, messages, profile, tutorial
 }
 
 /// Bottom tab navigation for a signed-in client.
@@ -71,6 +71,10 @@ struct MainTabView: View {
 
             Tab("Profile", systemImage: "person.crop.circle", value: AppTab.profile) {
                 ProfileView()
+            }
+
+            Tab("Tutorial", systemImage: "questionmark.circle", value: AppTab.tutorial) {
+                TutorialView(selectTab: { selection = $0 })
             }
         }
         .tint(LatticeTheme.accent)

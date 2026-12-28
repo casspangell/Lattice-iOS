@@ -95,6 +95,9 @@ struct MessagesView: View {
             MessageRowView(message: message, showsBody: false, isReplied: store.repliedIDs.contains(message.id))
         }
         .buttonStyle(CardButtonStyle())
+            // Long press: the same actions as the swipes, in a menu.
+            .contentShape(.contextMenuPreview, .rect(cornerRadius: 14))
+            .contextMenu { contextMenuActions(for: message) }
             // Swipe left: archive, or restore when viewing the archive.
             .swipeActions(edge: .trailing) {
                 if showsArchived {
@@ -126,6 +129,34 @@ struct MessagesView: View {
                     }
                 }
             }
+    }
+
+    /// Mark as Read, Keep as New and Archive. Only coach messages have a read state, so the
+    /// first two are offered for those only, and each is disabled when it wouldn't change anything.
+    /// In the archive, Archive becomes Unarchive.
+    @ViewBuilder
+    private func contextMenuActions(for message: ClientMessage) -> some View {
+        if message.sender == .owner {
+            Button { store.markRead(message) } label: {
+                Label("Mark as Read", systemImage: "envelope.open")
+            }
+            .disabled(!message.isUnreadFromCoach)
+
+            Button { store.keepAsNew(message) } label: {
+                Label("Keep as New", systemImage: "envelope.badge")
+            }
+            .disabled(message.isUnreadFromCoach)
+        }
+
+        if showsArchived {
+            Button { store.unarchive(message) } label: {
+                Label("Unarchive", systemImage: "tray.and.arrow.up")
+            }
+        } else {
+            Button { store.archive(message) } label: {
+                Label("Archive", systemImage: "archivebox")
+            }
+        }
     }
 }
 
