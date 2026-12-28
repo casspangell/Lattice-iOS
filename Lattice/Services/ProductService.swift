@@ -49,7 +49,7 @@ nonisolated struct ProductService: Sendable {
     /// The client's assignments in their coach's workspace. Throws if the profile doesn't belong
     /// to the current Firebase user (e.g. the session changed while the screen was open), or
     /// isn't linked to a coach's client record.
-    private func query(for profile: ClientProfile) throws(ProductServiceError) -> Query {
+    private func assignments(for profile: ClientProfile) throws(ProductServiceError) -> CollectionReference {
         guard let uid = Auth.auth().currentUser?.uid else {
             logger.error("No Firebase Auth user; can't read products (profile uid=\(profile.uid, privacy: .private))")
             throw .notSignedIn
@@ -63,9 +63,13 @@ nonisolated struct ProductService: Sendable {
             throw .permissionDenied
         }
 
-        let collection = Firestore.firestore()
+        return Firestore.firestore()
             .collection("users").document(profile.ownerUid)
             .collection("assignments")
+    }
+
+    private func query(for profile: ClientProfile) throws(ProductServiceError) -> Query {
+        let collection = try assignments(for: profile)
         logger.debug("""
             Products query: \(collection.path, privacy: .private) where clientId == \(profile.clientId, privacy: .private)
             """)
@@ -131,6 +135,24 @@ nonisolated struct ProductService: Sendable {
             return Self.map(snapshot.documents)
         } catch {
             Self.logError("Server fetch failed", error)
+            throw ProductServiceError(error)
+        }
+    }
+
+    /// Flags one of the client's assignments as needing a reorder, so the coach can see it.
+    ///
+    /// Firestore's rules only let the assigned client change `reorderRequested` and
+    /// `reorderRequestedAt`; every other field stays coach-only.
+    func requestReorder(productID: Product.ID, for profile: ClientProfile) async throws(ProductServiceError) {
+        let document = try assignments(for: profile).document(productID)
+        do {
+            try await document.updateData([
+                "reorderRequested": true,
+                "reorderRequestedAt": FieldValue.serverTimestamp(),
+            ])
+            logger.info("Reorder requested for doc \(productID, privacy: .public)")
+        } catch {
+            Self.logError("Reorder request failed", error, isWrite: true)
             throw ProductServiceError(error)
         }
     }
@@ -206,7 +228,7 @@ nonisolated struct ProductService: Sendable {
         }
     }
 
-    private static func logError(_ message: StaticString, _ error: Error) {
+    private static func logError(_ message: StaticString, _ error: Error, isWrite: Bool = false) {
         let nsError = error as NSError
         let code = nsError.domain == FirestoreErrorDomain
             ? FirestoreErrorCode.Code(rawValue: nsError.code).map { String(describing: $0) } ?? "\(nsError.code)"
@@ -216,7 +238,11 @@ nonisolated struct ProductService: Sendable {
             code=\(code, privacy: .public) \(nsError.localizedDescription, privacy: .public)
             """)
         if nsError.domain == FirestoreErrorDomain, nsError.code == FirestoreErrorCode.permissionDenied.rawValue {
-            logger.error("Permission denied: the deployed rules must let a linked client read users/{ownerUid}/assignments where clientId matches clientLinks/{uid}.clientId")
+            if isWrite {
+                logger.error("Permission denied: the deployed rules must let the assigned client update only reorderRequested/reorderRequestedAt on users/{ownerUid}/assignments/{id}")
+            } else {
+                logger.error("Permission denied: the deployed rules must let a linked client read users/{ownerUid}/assignments where clientId matches clientLinks/{uid}.clientId")
+            }
         }
     }
 }

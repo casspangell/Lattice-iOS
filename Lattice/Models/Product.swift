@@ -53,6 +53,9 @@ nonisolated struct Product: Identifiable, Hashable, Sendable {
     /// The raw `status` value, e.g. `active`. `nil` when the document has none.
     let status: String?
 
+    /// Set once the client has asked for this product to be reordered.
+    let reorderRequested: Bool
+
     /// Optional fields that don't belong to a fixed section, e.g. SKU or website.
     let additionalFields: [Field]
 
@@ -103,7 +106,7 @@ nonisolated extension Product {
         "recommendedTime", "duration", "startDate", "endDate", "instructions",
         "instructionsForUse", "additionalInstructions", "storageInstructions", "warnings",
         "precautions", "notes", "imageUrl", "image", "sku", "productCode", "websiteUrl", "website",
-        "status", "selectedFields",
+        "status", "selectedFields", "reorderRequested", "reorderRequestedAt",
     ]
 
     /// Returns `nil` for documents without a product name, which can't be shown meaningfully.
@@ -157,6 +160,7 @@ nonisolated extension Product {
         notes = assigned("notes")
 
         status = Self.text(data["status"])
+        reorderRequested = data["reorderRequested"] as? Bool ?? false
         updatedAt = (data["updatedAt"] as? Timestamp)?.dateValue()
 
         var fields: [Field] = []
@@ -248,6 +252,7 @@ nonisolated extension Product {
         warnings: String? = nil,
         notes: String? = nil,
         status: String? = "active",
+        reorderRequested: Bool = false,
         additionalFields: [Field] = []
     ) {
         self.id = id
@@ -269,6 +274,7 @@ nonisolated extension Product {
         self.warnings = warnings
         self.notes = notes
         self.status = status
+        self.reorderRequested = reorderRequested
         self.additionalFields = additionalFields
         updatedAt = nil
     }

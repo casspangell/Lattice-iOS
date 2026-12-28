@@ -11,6 +11,8 @@ struct MessageRowView: View {
     /// The Messages tab shows only the subject; the Home card also previews the body.
     var showsBody = true
     var bodyLineLimit = 3
+    /// Shows a marker when the client has replied to this message.
+    var isReplied = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -24,6 +26,12 @@ struct MessageRowView: View {
                 Text(senderName)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(message.sender == .owner ? LatticeTheme.secondaryAccent : LatticeTheme.primaryText)
+                if isReplied {
+                    Image(systemName: "arrowshape.turn.up.left.fill")
+                        .font(.caption)
+                        .foregroundStyle(LatticeTheme.newMessage)
+                        .accessibilityLabel("Replied")
+                }
                 Spacer(minLength: 8)
                 if let date = message.date {
                     Text(date, format: .dateTime.month(.abbreviated).day().hour().minute())

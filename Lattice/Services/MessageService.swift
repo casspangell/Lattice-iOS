@@ -124,6 +124,90 @@ nonisolated struct MessageService: Sendable {
         }
     }
 
+    /// One server read of the client-visible messages, oldest first. Used by the background
+    /// refresh, which can't keep a listener open.
+    func fetchMessages(for profile: ClientProfile) async throws(MessageServiceError) -> [ClientMessage] {
+        let conversation = try self.conversation(for: profile)
+        do {
+            let snapshot = try await conversation.collection("messages")
+                .whereField("status", in: ClientMessage.clientVisibleStatuses)
+                .order(by: "createdAt")
+                .getDocuments(source: .server)
+            logger.info("Fetched \(snapshot.count, privacy: .public) message(s)")
+            return snapshot.documents.compactMap {
+                ClientMessage(id: $0.documentID, conversationId: conversation.documentID, data: $0.data())
+            }
+        } catch {
+            Self.logError("Fetching messages failed", error)
+            throw MessageServiceError(error)
+        }
+    }
+
+    // MARK: - Sending
+
+    /// Sends a message from the client to their coach, optionally as a reply to `original`.
+    ///
+    /// Writes the same document shape the web app uses (every field `isValidMessage` requires),
+    /// with `senderType = "client"`, `senderId` = the client's Auth UID and `status = "sent"`, as
+    /// the rules require for a client. The conversation's preview and `unreadCountForOwner` are
+    /// updated in the same transaction so the coach sees it in Follow-ups.
+    func sendMessage(
+        subject: String,
+        body: String,
+        replyingTo original: ClientMessage?,
+        for profile: ClientProfile
+    ) async throws(MessageServiceError) {
+        let conversation = try self.conversation(for: profile)
+        let subject = subject.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else { return }
+
+        let messageRef = conversation.collection("messages").document()
+        var message: [String: Any] = [
+            "senderId": profile.uid,
+            "senderType": ClientMessage.Sender.client.rawValue,
+            "subject": subject,
+            "body": body,
+            "status": "sent",
+            "createdAt": FieldValue.serverTimestamp(),
+            "sentAt": FieldValue.serverTimestamp(),
+            "readAt": NSNull(),
+            "scheduledAt": NSNull(),
+            "updatedAt": FieldValue.serverTimestamp(),
+        ]
+        if let original {
+            // Extra field; the rules allow it and the web app can use it to thread replies.
+            message["replyToId"] = original.id
+        }
+        // Same preview rule as the web app: subject, else body, at most 140 characters.
+        let preview = String((subject.isEmpty ? body : subject).prefix(140))
+
+        do {
+            _ = try await db.runTransaction { transaction, errorPointer -> Any? in
+                do {
+                    let snapshot = try transaction.getDocument(conversation)
+                    let unreadForOwner = (snapshot.data()?["unreadCountForOwner"] as? NSNumber)?.intValue ?? 0
+                    transaction.setData(message, forDocument: messageRef)
+                    if snapshot.exists {
+                        transaction.updateData([
+                            "lastMessage": preview,
+                            "lastMessageAt": FieldValue.serverTimestamp(),
+                            "unreadCountForOwner": unreadForOwner + 1,
+                            "updatedAt": FieldValue.serverTimestamp(),
+                        ], forDocument: conversation)
+                    }
+                } catch {
+                    errorPointer?.pointee = error as NSError
+                }
+                return nil
+            }
+        } catch {
+            Self.logError("Sending message failed", error)
+            throw MessageServiceError(error)
+        }
+        logger.info("Sent client message \(messageRef.documentID, privacy: .public)")
+    }
+
     // MARK: - Read receipts
 
     /// Marks coach messages as read, then lowers the conversation's unread count to match.

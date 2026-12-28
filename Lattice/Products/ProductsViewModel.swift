@@ -59,6 +59,15 @@ final class ProductsViewModel {
         products.first { $0.id == id }
     }
 
+    // MARK: - Reorder
+
+    /// Marks the product as needing a reorder in Firestore. The live listener then delivers
+    /// the updated product, which disables the button.
+    func requestReorder(for productID: Product.ID) async throws(ProductServiceError) {
+        guard let service, let profile else { return }
+        try await service.requestReorder(productID: productID, for: profile)
+    }
+
     // MARK: - Loading
 
     /// Listens for live changes until the calling task is cancelled (the view disappears).

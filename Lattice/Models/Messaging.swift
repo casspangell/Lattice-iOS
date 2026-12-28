@@ -54,6 +54,8 @@ nonisolated struct ClientMessage: Identifiable, Equatable, Sendable {
     let status: String
     /// When the message was sent, falling back to when it was created.
     let date: Date?
+    /// The message this one replies to, if it was sent as a reply.
+    let replyToId: String?
 
     init?(id: String, conversationId: String, data: [String: Any]) {
         guard let body = data["body"] as? String, !body.isEmpty else { return nil }
@@ -68,9 +70,10 @@ nonisolated struct ClientMessage: Identifiable, Equatable, Sendable {
         status = data["status"] as? String ?? "sent"
         // Scheduled messages are created early and sent later, so prefer the send time.
         date = ((data["sentAt"] as? Timestamp) ?? (data["createdAt"] as? Timestamp))?.dateValue()
+        replyToId = data["replyToId"] as? String
     }
 
-    init(id: String, conversationId: String, sender: Sender, subject: String? = nil, body: String, status: String = "sent", date: Date?) {
+    init(id: String, conversationId: String, sender: Sender, subject: String? = nil, body: String, status: String = "sent", date: Date?, replyToId: String? = nil) {
         self.id = id
         self.conversationId = conversationId
         self.sender = sender
@@ -79,10 +82,11 @@ nonisolated struct ClientMessage: Identifiable, Equatable, Sendable {
         self.body = body
         self.status = status
         self.date = date
+        self.replyToId = replyToId
     }
 }
 
-extension ClientMessage {
+nonisolated extension ClientMessage {
     /// A message from the coach the client hasn't read yet.
     var isUnreadFromCoach: Bool {
         sender == .owner && Self.unreadStatuses.contains(status)

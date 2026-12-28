@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The client's conversation with their coach, oldest first. Read-only: sending messages is a
-/// later phase.
+/// The client's messages with their coach: unread coach messages first, then everything else,
+/// each group newest first.
 ///
 /// Tap a message to open it, which marks it read. Swipe left to archive it (on this device), or
 /// right to keep a coach message as new / mark it read. A toolbar toggle switches to archived
@@ -9,13 +9,21 @@ import SwiftUI
 struct MessagesView: View {
     @Environment(MessagesStore.self) private var store
     @State private var showsArchived = false
+    @State private var path: [MessageRoute] = []
 
     private var shownMessages: [ClientMessage] {
-        showsArchived ? store.archivedMessages : store.inboxMessages
+        Self.unreadFirst(showsArchived ? store.archivedMessages : store.inboxMessages)
+    }
+
+    /// Unread coach messages on top, then the rest; newest first within each group.
+    /// `messages` is oldest first, so reversing gives newest first and the partition keeps that.
+    private static func unreadFirst(_ messages: [ClientMessage]) -> [ClientMessage] {
+        let newestFirst = messages.reversed()
+        return newestFirst.filter(\.isUnreadFromCoach) + newestFirst.filter { !$0.isUnreadFromCoach }
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 10) {
@@ -47,17 +55,25 @@ struct MessagesView: View {
                 }
                 // Lets rows in this ScrollView reveal swipe actions, one row at a time.
                 .swipeActionsContainer()
-                .defaultScrollAnchor(.bottom)
                 .onChange(of: store.inboxMessages.last?.id) { _, newest in
-                    // Follow new messages as they arrive.
-                    guard let newest, !showsArchived else { return }
-                    withAnimation { proxy.scrollTo(newest, anchor: .bottom) }
+                    // New messages arrive at the top; bring them into view.
+                    guard newest != nil, !showsArchived, let first = shownMessages.first else { return }
+                    withAnimation { proxy.scrollTo(first.id, anchor: .top) }
                 }
             }
             .background(LatticeTheme.background.ignoresSafeArea())
             .navigationTitle(showsArchived ? "Archived" : "Messages")
             .navigationDestination(for: MessageRoute.self) { route in
                 MessageDetailView(messageID: route.id)
+            }
+            .onChange(of: MessageNotifier.shared.openedMessageID, initial: true) { _, id in
+                // Opened from a notification: show that message.
+                guard let id else { return }
+                MessageNotifier.shared.openedMessageID = nil
+                if let message = store.message(withID: id) {
+                    showsArchived = store.archivedIDs.contains(message.id)
+                }
+                path = [MessageRoute(id: id)]
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -76,7 +92,7 @@ struct MessagesView: View {
 
     private func row(for message: ClientMessage) -> some View {
         NavigationLink(value: MessageRoute(id: message.id)) {
-            MessageRowView(message: message, showsBody: false)
+            MessageRowView(message: message, showsBody: false, isReplied: store.repliedIDs.contains(message.id))
         }
         .buttonStyle(CardButtonStyle())
             // Swipe left: archive, or restore when viewing the archive.

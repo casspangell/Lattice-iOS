@@ -8,11 +8,20 @@ struct ProductDetailView: View {
     let productID: Product.ID
     let viewModel: ProductsViewModel
 
+    @State private var isRequestingReorder = false
+    @State private var reorderConfirmed = false
+    @State private var reorderError: ProductServiceError?
+
     var body: some View {
         Group {
             if let product = viewModel.product(withID: productID) {
                 ProductDetailContent(product: product)
                     .navigationTitle(product.name)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            reorderButton(for: product)
+                        }
+                    }
             } else {
                 // The product was unassigned or deactivated while this screen was open.
                 ContentUnavailableView(
@@ -27,6 +36,61 @@ struct ProductDetailView: View {
         .background(LatticeTheme.background.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
         .animation(.easeInOut(duration: 0.2), value: viewModel.product(withID: productID))
+        .alert("Reorder requested", isPresented: $reorderConfirmed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Your coach has been notified that you need more of this product.")
+        }
+        .alert(
+            "Couldn't request a reorder",
+            isPresented: Binding(get: { reorderError != nil }, set: { if !$0 { reorderError = nil } }),
+            presenting: reorderError
+        ) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { error in
+            switch error {
+            case .notSignedIn:
+                Text("Your session has ended. Sign in again to request a reorder.")
+            case .permissionDenied:
+                Text("Reorders aren't available to your account yet. Contact your coach if this continues.")
+            case .failed:
+                Text("Check your connection and try again.")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func reorderButton(for product: Product) -> some View {
+        if isRequestingReorder {
+            ProgressView()
+                .tint(LatticeTheme.secondaryAccent)
+        } else if product.reorderRequested {
+            Button("Requested") {}
+                .disabled(true)
+                .accessibilityHint("A reorder has already been requested for this product")
+        } else {
+            Button {
+                Task { await requestReorder(product) }
+            } label: {
+                Text("Reorder")
+                    .foregroundStyle(LatticeTheme.background)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(LatticeTheme.newMessage)
+            .accessibilityHint("Lets your coach know this product needs to be reordered")
+        }
+    }
+
+    /// Flags the product as needing a reorder in Firestore.
+    private func requestReorder(_ product: Product) async {
+        isRequestingReorder = true
+        defer { isRequestingReorder = false }
+        do {
+            try await viewModel.requestReorder(for: product.id)
+            reorderConfirmed = true
+        } catch {
+            reorderError = error
+        }
     }
 }
 

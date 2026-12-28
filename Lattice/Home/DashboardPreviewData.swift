@@ -83,6 +83,13 @@ extension MessagesStore {
                 status: "delivered",
                 date: now.addingTimeInterval(-3_600)
             ),
+            ClientMessage(
+                id: "m2", conversationId: "preview-client", sender: .client,
+                subject: "Re: Checking in",
+                body: "Sleeping much better, thanks! Falling asleep faster too.",
+                date: now.addingTimeInterval(-1_800),
+                replyToId: "m1"
+            ),
         ])
     }
 }

@@ -233,7 +233,7 @@ private struct MessagesSummaryCard: View {
                 VStack(spacing: 10) {
                     ForEach(messages.latest(previewCount)) { message in
                         NavigationLink(value: MessageRoute(id: message.id)) {
-                            MessageRowView(message: message, showsBody: false)
+                            MessageRowView(message: message, showsBody: false, isReplied: messages.repliedIDs.contains(message.id))
                         }
                         .buttonStyle(CardButtonStyle())
                         // Swipe left: archive (on this device), revealed on the right. Restore
@@ -295,12 +295,30 @@ private struct RecentActivityCard: View {
                     systemImage: "sparkles",
                     message: String(localized: "You're all caught up. New messages and product updates will appear here.")
                 )
+            } else if dashboard.activity.count <= Self.visibleRowCount {
+                rows(dashboard.activity)
             } else {
-                VStack(spacing: 0) {
-                    ForEach(dashboard.activity) { item in
-                        ActivityRow(item: item)
+                // The first rows, hidden, set the card's height; the full list scrolls in that
+                // space. Measuring real rows keeps the height right at every text size.
+                rows(dashboard.activity.prefix(Self.visibleRowCount))
+                    .hidden()
+                    .overlay(alignment: .top) {
+                        ScrollView {
+                            rows(dashboard.activity)
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
                     }
-                }
+            }
+        }
+    }
+
+    /// How many activity rows show before the list scrolls.
+    private static let visibleRowCount = 2
+
+    private func rows(_ items: some RandomAccessCollection<ActivityItem>) -> some View {
+        VStack(spacing: 0) {
+            ForEach(items) { item in
+                ActivityRow(item: item)
             }
         }
     }

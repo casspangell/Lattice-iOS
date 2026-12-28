@@ -16,14 +16,41 @@ struct MainTabView: View {
     @State private var messages: MessagesStore
 
     init(profile: ClientProfile) {
+        Self.styleTabBadges()
         _dashboard = State(initialValue: DashboardStore(profile: profile))
-        _messages = State(initialValue: MessagesStore(profile: profile))
+        _messages = State(initialValue: MessagesStore(profile: profile, notifier: .shared))
     }
 
     /// For previews: starts with already-loaded data.
     init(store: DashboardStore, messages: MessagesStore) {
+        Self.styleTabBadges()
         _dashboard = State(initialValue: store)
         _messages = State(initialValue: messages)
+    }
+
+    /// SwiftUI's `badge` has no color option, so the tab bar's UIKit appearance sets it:
+    /// the app's orange, with dark text so the count stays readable on the light orange.
+    private static func styleTabBadges() {
+        let badgeColor = UIColor(LatticeTheme.newMessage)
+        let text: [NSAttributedString.Key: Any] = [.foregroundColor: UIColor(LatticeTheme.background)]
+
+        // Keeps the system's default bar background; only the badge colors change.
+        let appearance = UITabBarAppearance()
+        appearance.configureWithDefaultBackground()
+        for layout in [appearance.stackedLayoutAppearance, appearance.inlineLayoutAppearance, appearance.compactInlineLayoutAppearance] {
+            for state in [layout.normal, layout.selected] {
+                state.badgeBackgroundColor = badgeColor
+                state.badgeTextAttributes = text
+            }
+        }
+        UITabBar.appearance().standardAppearance = appearance
+        UITabBar.appearance().scrollEdgeAppearance = appearance
+
+        // Older tab bar layouts read the per-item settings instead.
+        let item = UITabBarItem.appearance()
+        item.badgeColor = badgeColor
+        item.setBadgeTextAttributes(text, for: .normal)
+        item.setBadgeTextAttributes(text, for: .selected)
     }
 
     var body: some View {
@@ -56,6 +83,17 @@ struct MainTabView: View {
         .environment(messages)
         // Live for the whole signed-in session; restarted by `MessagesStore.retry()`.
         .task(id: messages.listenerGeneration) { await messages.listen() }
+        // Asks once for permission to show new-message notifications.
+        .task {
+            // Once allowed, also register for server push, which works while the app is closed.
+            if await MessageNotifier.shared.requestAuthorization() {
+                PushRegistration.shared.register()
+            }
+        }
+        // A tapped notification opens the Messages tab; MessagesView then opens the message.
+        .onChange(of: MessageNotifier.shared.openedMessageID, initial: true) { _, id in
+            if id != nil { selection = .messages }
+        }
     }
 }
 

@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import Observation
 import OSLog
 
@@ -30,15 +31,24 @@ final class MessagesStore {
     @ObservationIgnored private let service: MessageService?
     @ObservationIgnored private let logger = MessageService.logger
     @ObservationIgnored private let flags: LocalMessageFlags?
+    @ObservationIgnored private let notifier: MessageNotifier?
+    /// Message IDs already seen by the listener; `nil` until the first snapshot. Only messages
+    /// that appear after that trigger a notification.
+    @ObservationIgnored private var knownIDs: Set<ClientMessage.ID>?
+    /// Messages older than this (e.g. ones that arrived while the app was closed) never notify.
+    @ObservationIgnored private let notifyAfter = Date.now.addingTimeInterval(-60)
 
-    init(profile: ClientProfile, service: MessageService = MessageService()) {
+    init(profile: ClientProfile, service: MessageService = MessageService(), notifier: MessageNotifier? = nil) {
         self.profile = profile
         self.service = service
+        self.notifier = notifier
         let flags = LocalMessageFlags(profile: profile)
         self.flags = flags
         archivedIDs = flags.load(.archived)
         state = .loading
         messages = []
+        // Lets the background refresh check this conversation while the app isn't open.
+        BackgroundMessageContext(profile: profile).save()
     }
 
     /// For previews: fixed messages, no Firestore.
@@ -46,6 +56,7 @@ final class MessagesStore {
         profile = .preview
         service = nil
         flags = nil
+        notifier = nil
         archivedIDs = []
         self.state = state
         messages = previewMessages
@@ -53,14 +64,30 @@ final class MessagesStore {
 
     // MARK: - Derived values
 
-    /// Messages that aren't archived, oldest first.
+    /// Messages that aren't archived, oldest first. Replies are shown inside the message they
+    /// answer, not as rows of their own.
     var inboxMessages: [ClientMessage] {
-        messages.filter { !archivedIDs.contains($0.id) }
+        listedMessages.filter { !archivedIDs.contains($0.id) }
     }
 
-    /// Archived messages, oldest first.
+    /// Archived messages, oldest first, without replies (see `inboxMessages`).
     var archivedMessages: [ClientMessage] {
-        messages.filter { archivedIDs.contains($0.id) }
+        listedMessages.filter { archivedIDs.contains($0.id) }
+    }
+
+    /// IDs of messages the client has replied to.
+    var repliedIDs: Set<ClientMessage.ID> {
+        Set(messages.compactMap(\.replyToId))
+    }
+
+    /// Messages that get their own row: everything except replies whose original is still in
+    /// the conversation (a reply to a deleted message stays visible).
+    private var listedMessages: [ClientMessage] {
+        let ids = Set(messages.map(\.id))
+        return messages.filter { message in
+            guard let original = message.replyToId else { return true }
+            return !ids.contains(original)
+        }
     }
 
     /// Coach messages in the inbox the client hasn't read yet.
@@ -77,6 +104,11 @@ final class MessagesStore {
         messages.first { $0.id == id }
     }
 
+    /// Replies sent to a message, oldest first.
+    func replies(to message: ClientMessage) -> [ClientMessage] {
+        messages.filter { $0.replyToId == message.id }
+    }
+
     // MARK: - Loading
 
     /// Listens for message changes until the calling task is cancelled.
@@ -84,8 +116,13 @@ final class MessagesStore {
         guard let service else { return }
         do {
             for try await latest in service.messages(for: profile) {
+                let previous = messages
                 messages = latest
                 state = .loaded
+                notifyAboutNewMessages(in: latest)
+                syncNotifications(previous: previous)
+                // The background refresh only notifies about messages missing from this set.
+                flags?.save(Set(latest.map(\.id)), as: .seen)
             }
         } catch {
             guard !Task.isCancelled else { return }
@@ -99,6 +136,42 @@ final class MessagesStore {
     func retry() {
         state = .loading
         listenerGeneration += 1
+    }
+
+    // MARK: - Notifications
+
+    /// Posts a notification for each new, unread coach message that wasn't in the previous
+    /// snapshot. The first snapshot only records what's already there.
+    private func notifyAboutNewMessages(in latest: [ClientMessage]) {
+        let ids = Set(latest.map(\.id))
+        defer { knownIDs = (knownIDs ?? []).union(ids) }
+        guard let notifier, let knownIDs else { return }
+        // In the background, server push (when set up) alerts the client; don't double up.
+        guard UIApplication.shared.applicationState == .active || !PushRegistration.shared.isRegistered else { return }
+
+        let arrived = latest.filter { message in
+            !knownIDs.contains(message.id)
+                && message.isUnreadFromCoach
+                && !archivedIDs.contains(message.id)
+                && (message.date ?? .now) >= notifyAfter
+        }
+        let badge = unreadCount
+        let coachName = profile.coachName
+        for message in arrived {
+            logger.info("New coach message \(message.id, privacy: .public); notifying")
+            Task { await notifier.notify(about: message, coachName: coachName, badge: badge) }
+        }
+    }
+
+    /// Clears notifications for messages that are no longer unread and keeps the app icon badge
+    /// in step with the unread count.
+    private func syncNotifications(previous: [ClientMessage]) {
+        guard let notifier else { return }
+        let stillUnread = Set(messages.filter(\.isUnreadFromCoach).map(\.id))
+        let noLongerUnread = previous
+            .filter { $0.isUnreadFromCoach && !stillUnread.contains($0.id) }
+            .map(\.id)
+        notifier.messagesWereRead(noLongerUnread, unreadCount: unreadCount)
     }
 
     // MARK: - Read state
@@ -130,6 +203,29 @@ final class MessagesStore {
         }
     }
 
+    // MARK: - Replying
+
+    /// Sends the client's reply to `message`. The listener picks the new message up once it's
+    /// saved, so nothing is added locally. Replying to an archived message moves it back to the
+    /// inbox, since the conversation is active again.
+    func reply(to message: ClientMessage, body: String) async throws(MessageServiceError) {
+        guard let service else { return }
+        try await service.sendMessage(
+            subject: Self.replySubject(for: message.subject),
+            body: body,
+            replyingTo: message,
+            for: profile
+        )
+        // Only after a successful send, so a failed reply leaves the message where it was.
+        unarchive(message)
+    }
+
+    /// "Re: <subject>", without stacking prefixes on replies to replies.
+    nonisolated static func replySubject(for subject: String?) -> String {
+        guard let subject, !subject.isEmpty else { return "" }
+        return subject.lowercased().hasPrefix("re:") ? subject : "Re: \(subject)"
+    }
+
     // MARK: - Archive
 
     /// Hides the message from the inbox on this device. An unread coach message is marked read,
@@ -146,13 +242,15 @@ final class MessagesStore {
 
 /// Per-client message flags that only exist on this device. Firestore's rules don't let a
 /// client store these on the message itself.
-struct LocalMessageFlags {
+nonisolated struct LocalMessageFlags: Sendable {
     enum Kind: String {
         case archived
+        /// Every message the app has already seen (and notified about, if needed).
+        case seen
     }
 
     private let keyPrefix: String
-    private let defaults: UserDefaults
+    private nonisolated(unsafe) let defaults: UserDefaults
 
     init(profile: ClientProfile, defaults: UserDefaults = .standard) {
         // Scoped to the signed-in user and their conversation, so accounts don't share flags.

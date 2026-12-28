@@ -106,6 +106,8 @@ final class SessionStore {
 
     func signOut() {
         profileTask?.cancel()
+        // Stop server pushes to this device for the account that's signing out.
+        PushRegistration.shared.unregister()
         do {
             try authService?.signOut()
         } catch {
